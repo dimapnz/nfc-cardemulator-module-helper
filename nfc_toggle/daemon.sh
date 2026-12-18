@@ -32,7 +32,17 @@ if [ -f "$TOG/daemon.pid" ]; then
   fi
 fi
 echo $$ > "$TOG/daemon.pid"
-log_debug "[daemon] start pid=$$ app_pkg=$APP_PKG configs=$(grep -cvE '^[[:space:]]*(#|$)' "$TOG/files.conf" 2>/dev/null) busybox=${BB:-none}"
+_root_dirs=""
+for _rd in /data/adb/ap /data/adb/magisk /data/adb/ksu; do
+  [ -d "$_rd" ] && _root_dirs="$_root_dirs $_rd"
+done
+_root_dirs=${_root_dirs# }
+_mm_id=none
+if [ -f /data/adb/metamodule/module.prop ]; then
+  _mm_id=$(sed -n 's/^id=//p' /data/adb/metamodule/module.prop 2>/dev/null | tr -d '\r' | head -n 1)
+  _mm_id=${_mm_id:-present}
+fi
+log_debug "[daemon] start pid=$$ app_pkg=$APP_PKG configs=$(grep -cvE '^[[:space:]]*(#|$)' "$TOG/files.conf" 2>/dev/null) busybox=${BB:-none} root_dirs=${_root_dirs:-none} metamodule=${_mm_id}"
 # Only the owning daemon installs cleanup traps (a rejected duplicate must not touch watcher.pid)
 trap 'cleanup_daemon; exit 0' TERM INT HUP
 trap 'cleanup_daemon' EXIT

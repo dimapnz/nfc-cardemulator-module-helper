@@ -48,14 +48,16 @@ do_diag() {
     out="/sdcard/Download/NFC_Card_Emulator_diag_${ts}.txt"
   fi
   tmp="/data/local/tmp/NFC_Card_Emulator_diag_tmp.$$"
-  if ! { echo "NFC Card Emulator Helper diagnostic report" > "$tmp"; } 2>/dev/null; then
+  if ! { printf '' > "$tmp"; } 2>/dev/null; then
     tmp="$out"
     mkdir -p "${out%/*}" 2>/dev/null
   fi
   {
+    printf '\357\273\277'
     echo "NFC Card Emulator Helper diagnostic report"
     echo "generated=$(date '+%Y-%m-%d %H:%M:%S %z')"
     echo "module_version=$(sed -n 's/^version=//p' "$MOD/module.prop" 2>/dev/null | tr -d '\r' | head -n 1)"
+    echo "report_encoding=utf-8"
   } > "$tmp" 2>/dev/null
 
   diag_section "status" >> "$tmp"
@@ -89,11 +91,57 @@ do_diag() {
       echo "magisk_version=$(magisk -v 2>/dev/null | head -n 1)"
     fi
     echo "module_files:"
-    ls -lZ "$TOG" 2>/dev/null | head -n 40
+    ls -lZ "$TOG" 2>/dev/null | head -n 60
     echo "config_env:"
     cat "$TOG/config.env" 2>/dev/null
     echo "files_conf:"
     cat "$TOG/files.conf" 2>/dev/null
+    echo "nfc_props:"
+    getprop 2>/dev/null | grep -iE 'nfc' | head -n 30
+  } >> "$tmp" 2>&1
+
+  diag_section "root_manager" >> "$tmp"
+  {
+    echo "root_dirs:$(for d in /data/adb/ap /data/adb/magisk /data/adb/ksu; do [ -d "$d" ] && printf ' %s' "$d"; done)"
+    pkgs=""
+    if command -v pm >/dev/null 2>&1; then
+      pkgs=$(pm list packages 2>/dev/null | sed 's/^package://')
+    fi
+    mgr_pkgs=$(printf '%s\n' "$pkgs" | grep -Ei 'magisk|kernelsu|ksunext|sukisu|suki|apatch|resukisu' | sort -u | tr '\n' ' ')
+    echo "manager_pkgs=${mgr_pkgs:-unknown}"
+    for p in $mgr_pkgs; do
+      v=$(dumpsys package "$p" 2>/dev/null | grep -m1 'versionName=' | tr -d ' \r')
+      echo "manager_pkg[$p]=${v:-unknown}"
+    done
+    if command -v magisk >/dev/null 2>&1; then
+      echo "magisk_version=$(magisk -v 2>/dev/null | head -n 1)"
+    fi
+    if [ -x /data/adb/ksu/bin/ksud ]; then
+      echo "ksud_version=$(/data/adb/ksu/bin/ksud --version 2>/dev/null | head -n 1)"
+    fi
+    if [ -f /data/adb/ap/version ]; then
+      echo "apatch_version=$(head -n 1 /data/adb/ap/version 2>/dev/null | tr -d '\r')"
+    fi
+    echo "metamodule_link=$(readlink /data/adb/metamodule 2>/dev/null || echo none)"
+    if [ -f /data/adb/metamodule/module.prop ]; then
+      echo "metamodule=present"
+      while IFS= read -r line; do
+        case "$line" in id=*|name=*|version=*|versionCode=*|metamodule=*) echo "  $line" ;; esac
+      done < /data/adb/metamodule/module.prop 2>/dev/null
+    else
+      echo "metamodule=absent"
+    fi
+    mm_props=""
+    for mp in /data/adb/modules/*/module.prop; do
+      [ -f "$mp" ] || continue
+      if grep -Eq '^metamodule=(1|true)' "$mp" 2>/dev/null; then
+        mm_props="$mm_props $(basename "${mp%/module.prop}")"
+      fi
+    done
+    echo "metamodule_module_props=${mm_props:- none}"
+    if [ -d /data/adb/ksu ] && [ ! -f /data/adb/metamodule/module.prop ] && [ -z "$mm_props" ]; then
+      echo "metamodule_hint=KernelSU-like root without metamodule: system overlays may not be mounted (some forks have built-in Magic Mount)"
+    fi
   } >> "$tmp" 2>&1
 
   diag_section "modules" >> "$tmp"
@@ -103,12 +151,104 @@ do_diag() {
       id=$(sed -n 's/^id=//p' "$m/module.prop" 2>/dev/null | head -n 1)
       name=$(sed -n 's/^name=//p' "$m/module.prop" 2>/dev/null | head -n 1)
       ver=$(sed -n 's/^version=//p' "$m/module.prop" 2>/dev/null | head -n 1)
+      mmflag=$(sed -n 's/^metamodule=//p' "$m/module.prop" 2>/dev/null | head -n 1)
       flags=""
       [ -e "$m/disable" ] && flags="$flags disable"
       [ -e "$m/remove" ] && flags="$flags remove"
       [ -e "$m/update" ] && flags="$flags update"
+      [ -e "$m/skip_mount" ] && flags="$flags skip_mount"
+      [ -n "$mmflag" ] && flags="$flags metamodule=$mmflag"
       echo "${id:-$(basename "$m")}|$name|$ver|${flags# }"
     done
+  } >> "$tmp" 2>&1
+
+  diag_section "module_layout" >> "$tmp"
+  {
+    echo "module_root:"
+    ls -la "$MOD" 2>/dev/null | head -n 60
+    echo "skip_mount=$([ -e "$MOD/skip_mount" ] && echo yes || echo no)"
+    echo "module_system:"
+    if [ -e "$MOD/system" ]; then
+      ls -ldZ "$MOD/system" 2>/dev/null
+      find "$MOD/system" -type f 2>/dev/null | $SORT_CMD | head -n 80
+    else
+      echo "  (missing $MOD/system)"
+    fi
+    echo "mount_targets:"
+    $AWK '$2 ~ /^\/(system|vendor|odm)(\/|$)/ { print substr($0,1,300) }' /proc/self/mounts 2>/dev/null | head -n 30
+  } >> "$tmp" 2>&1
+
+  diag_section "overlay_state" >> "$tmp"
+  {
+    active_state=$(cat "$TOG/active" 2>/dev/null)
+    cdir=""
+    case "$active_state" in
+      on:*)
+        card=$(printf '%s' "${active_state#on:}" | tr 'a-f' 'A-F')
+        cdir="cards/$(printf '%s' "$card" | tr ':' '_')"
+        ;;
+    esac
+    total=0
+    live_overlay=0
+    live_orig=0
+    live_card=0
+    overlay_card=0
+    while IFS='|' read -r idx name live rel ctx; do
+      case "$idx" in ''|\#*) continue ;; esac
+      total=$((total + 1))
+      ov="$MOD/$rel"
+      orig="$TOG/orig/${idx}_${name}"
+      desired="$TOG/$cdir/${idx}_${name}"
+      echo "config[$idx] $live"
+      if [ -f "$live" ]; then
+        echo "  live=present size=$(wc -c < "$live" 2>/dev/null | tr -d ' ')"
+      else
+        echo "  live=missing"
+      fi
+      if [ -f "$ov" ]; then
+        echo "  overlay=present size=$(wc -c < "$ov" 2>/dev/null | tr -d ' ')"
+      else
+        echo "  overlay=missing"
+      fi
+      if same_file "$live" "$ov"; then
+        echo "  live_matches_overlay=yes"
+        live_overlay=$((live_overlay + 1))
+      else
+        echo "  live_matches_overlay=no"
+      fi
+      if same_file "$live" "$orig"; then
+        echo "  live_matches_orig=yes"
+        live_orig=$((live_orig + 1))
+      else
+        echo "  live_matches_orig=no"
+      fi
+      if [ -n "$cdir" ] && [ -d "$TOG/$cdir" ]; then
+        if same_file "$ov" "$desired"; then
+          echo "  overlay_matches_card=yes"
+          overlay_card=$((overlay_card + 1))
+        else
+          echo "  overlay_matches_card=no"
+        fi
+        if same_file "$live" "$desired"; then
+          echo "  live_matches_card=yes"
+          live_card=$((live_card + 1))
+        else
+          echo "  live_matches_card=no"
+        fi
+      fi
+      _lp=no; file_patched "$live" && _lp=yes
+      _op=no; file_patched "$ov" && _op=yes
+      _bp=no; file_patched "$orig" && _bp=yes
+      echo "  patched: live=$_lp overlay=$_op orig=$_bp"
+    done < "$TOG/files.conf"
+    if [ -n "$cdir" ]; then
+      echo "summary: configs=$total live_matches_overlay=$live_overlay/$total live_matches_orig=$live_orig/$total overlay_matches_card=$overlay_card/$total live_matches_card=$live_card/$total"
+      if [ -d "$TOG/$cdir" ] && [ "$overlay_card" -eq "$total" ] && [ "$live_overlay" -lt "$total" ] && [ "$live_orig" -eq "$total" ]; then
+        echo "overlay_warning: live configs are still stock while module overlay has the active card; module system overlay is not applied (check root manager metamodule / mount)"
+      fi
+    else
+      echo "summary: configs=$total live_matches_overlay=$live_overlay/$total live_matches_orig=$live_orig/$total"
+    fi
   } >> "$tmp" 2>&1
 
   diag_section "processes" >> "$tmp"
@@ -132,7 +272,16 @@ do_diag() {
   diag_section "logcat_filtered_last_300" >> "$tmp"
   {
     if command -v logcat >/dev/null 2>&1; then
-      logcat -d -v threadtime -t 800 2>/dev/null | grep -iE 'nfc|cardemulator|yuanwofei|libnfc|FATAL EXCEPTION' | tail -n 300
+      if logcat -d -v threadtime -t 1 >/dev/null 2>&1; then
+        _lc_lines=$(logcat -d -v threadtime -t 3000 2>/dev/null | grep -iE 'nfc|cardemulator|yuanwofei|libnfc|nxpnci|ncihal|FATAL EXCEPTION' | tail -n 300)
+        if [ -n "$_lc_lines" ]; then
+          printf '%s\n' "$_lc_lines"
+        else
+          echo "(no matching NFC/CardEmulator lines in last 3000 logcat entries)"
+        fi
+      else
+        echo "(logcat unavailable or permission denied)"
+      fi
     else
       echo "(logcat unavailable)"
     fi

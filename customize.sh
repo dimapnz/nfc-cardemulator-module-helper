@@ -91,9 +91,13 @@ install_log() {
   chmod 644 "$INSTALL_LOG_FALLBACK" 2>/dev/null
 }
 say() {
-  _say_msg=$(localized "$@")
+  _say_key="$1"
+  shift
+  _say_msg=$(localized "$_say_key" "$@")
   ui_print "$_say_msg"
-  install_log "say: $_say_msg"
+  # Keep install.log ASCII-only: localized UI text is for ui_print, the log
+  # records a stable English key plus its arguments (avoids mojibake in viewers).
+  install_log "say: key=$_say_key args=$*"
 }
 die() {
   install_log "ERROR key=$1 args=$*"
@@ -170,6 +174,18 @@ mkdir -p "$TOG" || die error_create_dir "$TOG"
 install_log "start version=$(sed -n 's/^version=//p' "$MODPATH/module.prop" 2>/dev/null | tr -d '\r' | head -n 1) module_path=$MODPATH"
 install_log "device: model=$(getprop ro.product.model) device=$(getprop ro.product.device) android=$(getprop ro.build.version.release) sdk=$(getprop ro.build.version.sdk) abi=$(getprop ro.product.cpu.abi) selinux=$(getenforce 2>/dev/null) locale=${loc:-} lang=${INSTALL_LANG:-}"
 install_log "root_dirs: $(for d in /data/adb/ap /data/adb/magisk /data/adb/ksu; do [ -d "$d" ] && printf '%s ' "$d"; done)"
+if [ -f /data/adb/metamodule/module.prop ]; then
+  _mm_id=$(sed -n 's/^id=//p' /data/adb/metamodule/module.prop 2>/dev/null | tr -d '\r' | head -n 1)
+  _mm_ver=$(sed -n 's/^version=//p' /data/adb/metamodule/module.prop 2>/dev/null | tr -d '\r' | head -n 1)
+  _mm_flag=$(sed -n 's/^metamodule=//p' /data/adb/metamodule/module.prop 2>/dev/null | tr -d '\r' | head -n 1)
+  _mm_link=$(readlink /data/adb/metamodule 2>/dev/null)
+  install_log "metamodule: present id=${_mm_id:-unknown} version=${_mm_ver:-unknown} flag=${_mm_flag:-unknown} link=${_mm_link:-none}"
+else
+  install_log "metamodule: absent (/data/adb/metamodule/module.prop not found)"
+  if [ -d /data/adb/ksu ]; then
+    install_log "overlay_hint: KernelSU-like root without a metamodule; module system overlays may not be mounted until a metamodule (e.g. meta-overlayfs) is installed or built-in Magic Mount is enabled"
+  fi
+fi
 mkdir -p "$TXN/orig" "$TXN/system" || die error_create_dir "$TXN"
 printf 'off\n' > "$TXN/active"
 : > "$TXN/files.conf"

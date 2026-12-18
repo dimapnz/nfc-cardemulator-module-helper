@@ -145,6 +145,32 @@ mask_uids_stream() {
     }'
 }
 
+# Content comparison helpers used by diagnostics / debug tracing.
+# Only equality/markers are reported; file contents (and UIDs inside) are never printed.
+file_sum() {
+  if [ -n "$BB" ] && "$BB" sha256sum "$1" >/dev/null 2>&1; then
+    "$BB" sha256sum "$1" 2>/dev/null | $AWK '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" 2>/dev/null | $AWK '{print $1}'
+  elif command -v md5sum >/dev/null 2>&1; then
+    md5sum "$1" 2>/dev/null | $AWK '{print $1}'
+  else
+    cksum "$1" 2>/dev/null | $AWK '{print $1 ":" $2}'
+  fi
+}
+
+same_file() {
+  [ -f "$1" ] && [ -f "$2" ] || return 1
+  _sf_a=$(file_sum "$1")
+  _sf_b=$(file_sum "$2")
+  [ -n "$_sf_a" ] && [ "$_sf_a" = "$_sf_b" ]
+}
+
+file_patched() {
+  [ -f "$1" ] || return 1
+  grep -Eq '33[,:]0[047A][,:]' "$1" 2>/dev/null
+}
+
 # overwrite file in place (keeps inode and bind mount)
 apply_file() {
   src="$1"
@@ -186,6 +212,35 @@ apply_manifest_dir() {
     applied=$((applied + 1))
   done < "$TOG/files.conf"
   [ "$applied" -gt 0 ] || rc=1
+  if debug_enabled; then
+    _aml_n=0
+    _aml_live_eq=0
+    _aml_live_orig=0
+    _aml_live_patch=0
+    _aml_overlay_patch=0
+    while IFS='|' read -r idx name live rel ctx; do
+      case "$idx" in ''|\#*) continue ;; esac
+      _aml_n=$((_aml_n + 1))
+      _aml_applied="$TOG/$dir/${idx}_${name}"
+      _aml_ov="$MOD/$rel"
+      _aml_orig="$TOG/orig/${idx}_${name}"
+      _aml_le=no
+      if same_file "$live" "$_aml_applied"; then _aml_le=yes; _aml_live_eq=$((_aml_live_eq + 1)); fi
+      _aml_lo=no
+      if same_file "$live" "$_aml_orig"; then _aml_lo=yes; _aml_live_orig=$((_aml_live_orig + 1)); fi
+      _aml_lp=no
+      if file_patched "$live"; then _aml_lp=yes; _aml_live_patch=$((_aml_live_patch + 1)); fi
+      _aml_op=no
+      if file_patched "$_aml_ov"; then _aml_op=yes; _aml_overlay_patch=$((_aml_overlay_patch + 1)); fi
+      log_debug "[overlay] idx=$idx live_matches_applied=$_aml_le live_matches_orig=$_aml_lo live_patched=$_aml_lp overlay_patched=$_aml_op"
+    done < "$TOG/files.conf"
+    case "$dir" in
+      cards/*) _aml_kind=cards ;;
+      orig) _aml_kind=orig ;;
+      *) _aml_kind=other ;;
+    esac
+    log_debug "[apply_manifest_dir] overlay_check dir=$_aml_kind files=$_aml_n live_matches_applied=$_aml_live_eq/$_aml_n live_matches_orig=$_aml_live_orig/$_aml_n live_patched=$_aml_live_patch/$_aml_n overlay_patched=$_aml_overlay_patch/$_aml_n"
+  fi
   log_debug "[apply_manifest_dir] end dir=$_aml_log applied=$applied rc=$rc"
   return $rc
 }
