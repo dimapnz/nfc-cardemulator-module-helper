@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - develop
+      - 'release/**'
+  pull_request:
+    branches:
+      - develop
+      - 'release/**'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Syntax check
+        run: |
+          bash -n customize.sh service.sh uninstall.sh nfc_toggle/*.sh \
+            META-INF/com/google/android/update-binary scripts/build_zip.sh
+
+      - name: Build module zip
+        run: bash scripts/build_zip.sh
+
+      - name: Verify archive
+        run: |
+          unzip -Z1 dist/*.zip | sort
+          test "$(unzip -Z1 dist/*.zip | wc -l)" -eq 22
+
+      - name: Upload zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NFC_Card_Emulator_Helper-${{ gitverse.sha }}
+          path: dist/*.zip

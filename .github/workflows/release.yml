@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate tag matches module.prop
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          MOD="$(sed -n 's/^version=//p' module.prop | tr -d '\r' | head -n 1)"
+          if [ "$VER" != "$MOD" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match module.prop version=${MOD}" >&2
+            exit 1
+          fi
+
+      - name: Syntax check
+        run: |
+          bash -n customize.sh service.sh uninstall.sh nfc_toggle/*.sh \
+            META-INF/com/google/android/update-binary scripts/build_zip.sh
+
+      - name: Build module zip
+        run: bash scripts/build_zip.sh "${GITHUB_REF_NAME#v}"
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum NFC_Card_Emulator_Helper_v*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ASSET="dist/NFC_Card_Emulator_Helper_v${GITHUB_REF_NAME#v}.zip"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$ASSET" dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$ASSET" dist/SHA256SUMS.txt \
+              --title "NFC Card Emulator Helper ${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi

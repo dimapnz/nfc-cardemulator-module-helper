@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+\.[0-9]+\.[0-9]+'
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate tag matches module.prop
+        id: validate
+        env:
+          TAG: ${{ gitverse.ref_name }}
+        run: |
+          set -euo pipefail
+          VER="${TAG#v}"
+          MOD="$(sed -n 's/^version=//p' module.prop | tr -d '\r' | head -n 1)"
+          if [ "$VER" != "$MOD" ]; then
+            echo "Tag ${TAG} does not match module.prop version=${MOD}" >&2
+            exit 1
+          fi
+          echo "version=${VER}" >> "$GITVERSE_OUTPUT"
+
+      - name: Syntax check
+        run: |
+          bash -n customize.sh service.sh uninstall.sh nfc_toggle/*.sh \
+            META-INF/com/google/android/update-binary scripts/build_zip.sh
+
+      - name: Build module zip
+        run: bash scripts/build_zip.sh "${{ steps.validate.outputs.version }}"
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum NFC_Card_Emulator_Helper_v*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitVerse release
+        uses: actions/create-release@v1
+        with:
+          api_key: ${{ secrets.RELEASE_KEY }}
+          title: "NFC Card Emulator Helper ${{ gitverse.ref_name }}"
+          body: |
+            Автосборка модуля NFC Card Emulator Helper из тега ${{ gitverse.ref_name }}.
+
+            Установка: скачайте zip и установите через Magisk / KernelSU / APatch, затем перезагрузите телефон.
+            Контрольная сумма: `SHA256SUMS.txt`.
+          files: |
+            dist/NFC_Card_Emulator_Helper_v${{ steps.validate.outputs.version }}.zip
+            dist/SHA256SUMS.txt
+          draft: false
+          pre_release: false

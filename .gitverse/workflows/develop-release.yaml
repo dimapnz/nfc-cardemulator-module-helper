@@ -1,0 +1,71 @@
+name: Develop pre-release
+
+on:
+  push:
+    branches:
+      - develop
+  workflow_dispatch:
+
+jobs:
+  prerelease:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read version
+        id: meta
+        env:
+          SHA: ${{ gitverse.sha }}
+        run: |
+          set -euo pipefail
+          VER="$(sed -n 's/^version=//p' module.prop | tr -d '\r' | head -n 1)"
+          echo "version=${VER}" >> "$GITVERSE_OUTPUT"
+          echo "short=${SHA:0:7}" >> "$GITVERSE_OUTPUT"
+
+      - name: Syntax check
+        run: |
+          bash -n customize.sh service.sh uninstall.sh nfc_toggle/*.sh \
+            META-INF/com/google/android/update-binary scripts/build_zip.sh
+
+      - name: Build module zip
+        run: bash scripts/build_zip.sh
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum NFC_Card_Emulator_Helper_v*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitVerse develop pre-release
+        env:
+          SHA: ${{ gitverse.sha }}
+          REPO: ${{ gitverse.repository }}
+          API_KEY: ${{ secrets.RELEASE_KEY }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          SHORT: ${{ steps.meta.outputs.short }}
+        run: |
+          set -euo pipefail
+          API="https://api.gitverse.ru/repos/${REPO}"
+          AUTH="Authorization: Bearer ${API_KEY}"
+          ACC="Accept: application/vnd.gitverse.object+json;version=1"
+          curl -s -o /dev/null -X DELETE -H "$AUTH" -H "$ACC" "${API}/releases/tags/develop" || true
+          curl -s -o /dev/null -X DELETE -H "$AUTH" -H "$ACC" "${API}/git/refs/tags/develop" || true
+          curl -sS --fail-with-body -X POST -H "$AUTH" -H "$ACC" \
+            -H "Content-Type: application/json" \
+            -d "{\"ref\":\"refs/tags/develop\",\"sha\":\"${SHA}\"}" \
+            "${API}/git/refs" >/dev/null
+          RESP=$(curl -sS --fail-with-body -X POST -H "$AUTH" -H "$ACC" \
+            -H "Content-Type: application/json" \
+            -d "{\"tag_name\":\"develop\",\"target_commitish\":\"${SHA}\",\"name\":\"NFC Card Emulator Helper - develop (${SHORT})\",\"body\":\"Automated develop pre-release build (commit ${SHA}). Not a stable release.\",\"draft\":false,\"prerelease\":true}" \
+            "${API}/releases")
+          RID=$(printf '%s' "$RESP" | grep -o '"id"[[:space:]]*:[[:space:]]*[0-9][0-9]*' | head -n 1 | grep -o '[0-9][0-9]*')
+          [ -n "$RID" ] || { echo "$RESP" >&2; exit 1; }
+          for file in "dist/NFC_Card_Emulator_Helper_v${VERSION}.zip" "dist/SHA256SUMS.txt"; do
+            name=$(basename "$file")
+            curl -sS --fail-with-body -X POST -H "$AUTH" -H "$ACC" \
+              -F "attachment=@${file}" \
+              "${API}/releases/${RID}/assets?name=${name}" >/dev/null
+          done
