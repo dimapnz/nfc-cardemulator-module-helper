@@ -45,6 +45,11 @@ jobs:
           git push -f origin "refs/tags/$TAG"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --prerelease --title "$TITLE" --notes "$NOTES"
+            # Drop assets from older develop builds so only the current zip remains.
+            gh release view "$TAG" --json assets --jq '.assets[].name' | while IFS= read -r asset; do
+              [ -n "$asset" ] || continue
+              gh release delete-asset "$TAG" "$asset" --yes
+            done
             gh release upload "$TAG" dist/NFC_Card_Emulator_Helper_v*.zip dist/SHA256SUMS.txt --clobber
           else
             gh release create "$TAG" dist/NFC_Card_Emulator_Helper_v*.zip dist/SHA256SUMS.txt \
