@@ -1,6 +1,6 @@
 id=NFC_Card_Emulator
 name=NFC Card Emulator Helper
-version=1.0.0
-versionCode=100
+version=1.0.1
+versionCode=101
 author=yuanwofei (patched by Korshunov Dmitriy, 4PDA: https://4pda.to/forum/index.php?showtopic=897723)
 description=Event-driven NFC config helper for CardEmulator: per-card UID switching without reboot, automatic config discovery at install
